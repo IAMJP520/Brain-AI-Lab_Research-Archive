@@ -1,0 +1,499 @@
+import torch
+import torch.nn as nn
+import einops
+import math
+from typing import Optional, Any
+import logging
+logger = logging.getLogger(__name__)
+
+
+
+class TimeEmbedding(nn.Module):
+    def __init__(self, hidden_size, frequency_embedding_size=256):
+        super().__init__()
+        self.mlp = nn.Sequential(
+            nn.Linear(frequency_embedding_size, hidden_size),
+            nn.SiLU(),
+            nn.Linear(hidden_size, hidden_size),
+        )
+        self.frequency_embedding_size = frequency_embedding_size
+
+    @staticmethod
+    def timestep_embedding(t, dim, max_period=10000):
+        half = dim // 2
+        freqs = 1000 * torch.exp(
+            -math.log(max_period) * torch.arange(start=0, end=half) / half
+        ).to(t.device)
+        args = t[:, None] * freqs[None]
+        embedding = torch.cat([torch.cos(args), torch.sin(args)], dim=-1)
+        if dim % 2:
+            embedding = torch.cat(
+                [embedding, torch.zeros_like(embedding[:, :1])], dim=-1
+            )
+        return embedding
+
+    # @torch.compile()
+    def forward(self, t):
+        t_freq = self.timestep_embedding(t, self.frequency_embedding_size).to(
+            dtype=next(self.parameters()).dtype
+        )
+        t_emb = self.mlp(t_freq)
+
+        if len(t_emb.shape) == 2:
+            t_emb = einops.rearrange(t_emb, 'b d -> b 1 d')
+
+        return t_emb
+
+
+class SigmaFiLMLayer(nn.Module):
+    """Apply FiLM-style modulation to a sequence using the sigma embedding."""
+
+    def __init__(self, embed_dim: int):
+        super().__init__()
+        self.scale = nn.Linear(embed_dim, embed_dim)
+        self.shift = nn.Linear(embed_dim, embed_dim)
+        self.reset_parameters()
+
+    def reset_parameters(self):
+        nn.init.zeros_(self.scale.weight)
+        nn.init.zeros_(self.scale.bias)
+        nn.init.zeros_(self.shift.weight)
+        nn.init.zeros_(self.shift.bias)
+
+    def forward(self, inputs: torch.Tensor, sigma_embedding: torch.Tensor) -> torch.Tensor:
+        if sigma_embedding.dim() == 3:
+            cond = sigma_embedding[:, 0, :]
+        elif sigma_embedding.dim() == 2:
+            cond = sigma_embedding
+        else:
+            cond = sigma_embedding.view(sigma_embedding.size(0), -1)
+
+        scale = self.scale(cond).unsqueeze(1)
+        shift = self.shift(cond).unsqueeze(1)
+        return inputs * (1 + scale) + shift
+
+
+# [SPATIAL_FILM_FIX] SigmaFiLMLayer 재사용 대신 별도 클래스로 분리 — cold start 방지
+class SpatialFiLMLayer(nn.Module):
+    """
+    SigmaFiLMLayer와 동일한 구조지만 초기화 전략이 다름.
+    zeros 초기화 대신 small random으로 초기화해서 cold start 방지.
+    """
+    def __init__(self, embed_dim: int, init_scale: float = 0.01):
+        super().__init__()
+        self.scale = nn.Linear(embed_dim, embed_dim)
+        self.shift = nn.Linear(embed_dim, embed_dim)
+        self.init_scale = init_scale
+        self.reset_parameters()
+
+    def reset_parameters(self):
+        nn.init.normal_(self.scale.weight, std=self.init_scale)
+        nn.init.zeros_(self.scale.bias)
+        nn.init.normal_(self.shift.weight, std=self.init_scale)
+        nn.init.zeros_(self.shift.bias)
+
+    def forward(self, inputs: torch.Tensor, cond_embedding: torch.Tensor) -> torch.Tensor:
+        if cond_embedding.dim() == 3:
+            cond = cond_embedding[:, 0, :]
+        elif cond_embedding.dim() == 2:
+            cond = cond_embedding
+        else:
+            cond = cond_embedding.view(cond_embedding.size(0), -1)
+        scale = self.scale(cond).unsqueeze(1)
+        shift = self.shift(cond).unsqueeze(1)
+        return inputs * (1 + scale) + shift
+
+
+# [SPATIAL_FILM_2D] GAP 전 2D feature map에 language-conditioned FiLM 적용
+class SpatialFiLM2D(nn.Module):
+    """
+    GAP 전 2D feature map (B, C, H, W)에 language embedding을 직접 conditioning.
+
+    흐름:
+        lang_emb (B, lang_dim)
+        → gamma_proj → (B, C, 1, 1)  |  beta_proj → (B, C, 1, 1)
+        → feature_map * (1 + gamma) + beta
+        → (B, C, H, W)  — spatial 위치별 정보가 language에 의해 선택적으로 강조/억제
+
+    기존 SpatialFiLMLayer (1D token 용)과 달리 2D spatial 차원을 보존하므로
+    진정한 spatial grounding이 가능.
+
+    cold start 보장 (순수 FiLM):
+        gamma_proj / beta_proj 가중치를 std=init_scale 로 초기화하면
+        초기 상태에서 gamma≈0, beta≈0 이므로 출력 = feature_map 그대로.
+        GroupNorm 미사용 → baseline과 동일한 분포로 시작, 수렴 안정.
+    """
+
+    def __init__(
+        self,
+        feature_dim: int,
+        lang_dim: int,
+        init_scale: float = 0.01,
+    ):
+        super().__init__()
+        self.feature_dim = feature_dim
+
+        # language → channel-wise scale/shift (broadcast over H, W)
+        self.gamma_proj = nn.Linear(lang_dim, feature_dim)
+        self.beta_proj  = nn.Linear(lang_dim, feature_dim)
+
+        self.reset_parameters(init_scale)
+
+    def reset_parameters(self, init_scale: float = 0.01):
+        nn.init.normal_(self.gamma_proj.weight, std=init_scale)
+        nn.init.zeros_(self.gamma_proj.bias)
+        nn.init.normal_(self.beta_proj.weight, std=init_scale)
+        nn.init.zeros_(self.beta_proj.bias)
+
+    def forward(self, feature_map: torch.Tensor, lang_emb: torch.Tensor) -> torch.Tensor:
+        """
+        Args:
+            feature_map : (B, C, H, W)
+            lang_emb    : (B, lang_dim) or (B, 1, lang_dim)
+        Returns:
+            (B, C, H, W) — language-conditioned feature map
+            init 시 gamma=0, beta=0 → output = feature_map (baseline 동일)
+        """
+        if lang_emb.dim() == 3:
+            lang_emb = lang_emb[:, 0, :]                                      # (B, lang_dim)
+
+        gamma = self.gamma_proj(lang_emb).view(-1, self.feature_dim, 1, 1)   # (B, C, 1, 1)
+        beta  = self.beta_proj(lang_emb).view(-1, self.feature_dim, 1, 1)    # (B, C, 1, 1)
+
+        return feature_map * (1.0 + gamma) + beta                             # cold-start: output ≈ feature_map
+
+
+class ActionQueryDecoder(nn.Module):
+    """Lightweight decoder that lets action queries re-attend to encoder memories."""
+
+    def __init__(
+        self,
+        embed_dim: int,
+        num_queries: int,
+        num_heads: int = 4,
+        mlp_ratio: float = 2.0,
+        dropout: float = 0.0,
+        use_action_tokens: bool = True,
+    ):
+        super().__init__()
+
+        self.use_action_tokens = use_action_tokens
+        self.query_embed = nn.Parameter(torch.zeros(1, num_queries, embed_dim))
+        self.self_attn = nn.MultiheadAttention(
+            embed_dim, num_heads, dropout=dropout, batch_first=True
+        )
+        self.cross_attn = nn.MultiheadAttention(
+            embed_dim, num_heads, dropout=dropout, batch_first=True
+        )
+        hidden_dim = int(embed_dim * mlp_ratio)
+        self.ffn = nn.Sequential(
+            nn.Linear(embed_dim, hidden_dim),
+            nn.GELU(),
+            nn.Linear(hidden_dim, embed_dim),
+        )
+        self.norm1 = nn.LayerNorm(embed_dim)
+        self.norm2 = nn.LayerNorm(embed_dim)
+        self.norm3 = nn.LayerNorm(embed_dim)
+        self.dropout1 = nn.Dropout(dropout)
+        self.dropout2 = nn.Dropout(dropout)
+        self.dropout3 = nn.Dropout(dropout)
+
+        nn.init.normal_(self.query_embed, mean=0.0, std=0.02)
+
+    def forward(
+        self,
+        memory: torch.Tensor,
+        action_tokens: Optional[torch.Tensor] = None,
+        sigma_embedding: Optional[torch.Tensor] = None,
+    ) -> torch.Tensor:
+        batch_size = memory.size(0)
+        query = self.query_embed.expand(batch_size, -1, -1)
+
+        if self.use_action_tokens and action_tokens is not None:
+            query = query + action_tokens
+
+        if sigma_embedding is not None:
+            if sigma_embedding.dim() == 3:
+                sigma_tokens = sigma_embedding.expand(-1, query.size(1), -1)
+            else:
+                sigma_tokens = sigma_embedding.unsqueeze(1).expand(-1, query.size(1), -1)
+            query = query + sigma_tokens
+
+        attn_output = self.self_attn(query, query, query, need_weights=False)[0]
+        query = self.norm1(query + self.dropout1(attn_output))
+
+        cross_output = self.cross_attn(query, memory, memory, need_weights=False)[0]
+        query = self.norm2(query + self.dropout2(cross_output))
+
+        ffn_output = self.ffn(query)
+        query = self.norm3(query + self.dropout3(ffn_output))
+
+        return query
+
+
+class MambaVLAPolicy(nn.Module):
+    def __init__(
+            self,
+            encoder: Any,
+            latent_dim: int,
+            action_dim: int,
+            lang_emb_dim: int,
+            device: str,
+            goal_conditioned: bool,
+            embed_dim: int,
+            embed_pdrob: float,
+            lang_tok_len: int,
+            obs_tok_len: int,
+            action_seq_len: int,
+            linear_output: bool = False,
+            use_ada_conditioning: bool = False,
+            use_pos_emb: bool = True,
+            use_sigma_film: bool = False,
+            use_action_decoder: bool = False,
+            action_decoder_heads: int = 4,
+            action_decoder_mlp_ratio: float = 2.0,
+            action_decoder_dropout: float = 0.1,
+            decoder_use_action_tokens_as_queries: bool = True,
+            # [SPATIAL_FILM] Spatial Token Separation + FiLM parameters
+            use_spatial_film: bool = False,
+            spatial_film_dim: int = 256,
+            num_global_tokens: int = 2,
+            num_spatial_tokens: int = 2,
+            # [SPATIAL_FILM_2D] handled by SpatialBypassResNetEncoder, not this class
+            use_spatial_film_2d: bool = False,
+    ):
+        super().__init__()
+
+        self.encoder = encoder
+
+        self.device = device
+
+        # mainly used for language condition or goal image condition
+        self.goal_conditioned = goal_conditioned
+        if not goal_conditioned:
+            lang_tok_len = 0
+
+        # the seq_size is the number of tokens in the input sequence
+        self.seq_size = lang_tok_len + obs_tok_len + action_seq_len
+
+        # linear embedding for the state
+        self.tok_emb = nn.Linear(latent_dim, embed_dim)
+
+        # linear embedding for the goal
+        self.lang_emb = nn.Linear(lang_emb_dim, embed_dim)
+
+        # linear embedding for the action
+        self.action_emb = nn.Linear(action_dim, embed_dim)
+
+        self.sigma_emb = TimeEmbedding(embed_dim)
+        self.use_pos_emb = use_pos_emb
+        if use_pos_emb:
+            # [SPATIAL_FILM_FIX] +1 for emb_t token that prepends the sequence
+            self.pos_emb = nn.Parameter(torch.zeros(1, self.seq_size + 1, embed_dim))
+
+        self.drop = nn.Dropout(embed_pdrob)
+        self.drop.to(self.device)
+
+        self.action_dim = action_dim
+        self.obs_dim = latent_dim
+        self.embed_dim = embed_dim
+
+        self.lang_tok_len = lang_tok_len
+        self.obs_tok_len = obs_tok_len
+        self.action_seq_len = action_seq_len
+
+        self.use_ada_conditioning = use_ada_conditioning
+        self.use_sigma_film = use_sigma_film
+        self.use_action_decoder = use_action_decoder
+
+        # [SPATIAL_FILM]
+        self.use_spatial_film = use_spatial_film
+        self.num_global_tokens = num_global_tokens
+        self.num_spatial_tokens = num_spatial_tokens
+
+        # action pred module
+        if linear_output:
+            self.action_pred = nn.Linear(embed_dim, action_dim)
+        else:
+            self.action_pred = nn.Sequential(
+                nn.Linear(embed_dim, 100),
+                nn.GELU(),
+                nn.Linear(100, self.action_dim)
+            )
+        self.action_pred.to(self.device)
+
+        if self.use_sigma_film:
+            self.state_film = SigmaFiLMLayer(embed_dim)
+            self.action_film = SigmaFiLMLayer(embed_dim)
+            self.output_film = SigmaFiLMLayer(embed_dim)
+            if self.goal_conditioned:
+                self.goal_film = SigmaFiLMLayer(embed_dim)
+
+        # [SPATIAL_FILM_FIX] spatial_proj에 LayerNorm 추가 — conditioning 신호 분포 안정화
+        # [SPATIAL_FILM_FIX] SigmaFiLMLayer → SpatialFiLMLayer — cold start 방지
+        if self.use_spatial_film:
+            self.spatial_proj = nn.Sequential(
+                nn.Linear(latent_dim, spatial_film_dim),
+                nn.LayerNorm(spatial_film_dim),
+            )
+            self.spatial_state_film = SpatialFiLMLayer(embed_dim, init_scale=0.01)
+            self.spatial_action_film = SpatialFiLMLayer(embed_dim, init_scale=0.01)
+            self.spatial_output_film = SpatialFiLMLayer(embed_dim, init_scale=0.01)
+            if self.goal_conditioned:
+                self.spatial_goal_film = SpatialFiLMLayer(embed_dim, init_scale=0.01)
+
+        if self.use_action_decoder:
+            self.action_decoder = ActionQueryDecoder(
+                embed_dim=embed_dim,
+                num_queries=self.action_seq_len,
+                num_heads=action_decoder_heads,
+                mlp_ratio=action_decoder_mlp_ratio,
+                dropout=action_decoder_dropout,
+                use_action_tokens=decoder_use_action_tokens_as_queries
+            )
+        else:
+            self.action_decoder = None
+
+        self.apply(self._init_weights)
+
+        if self.use_sigma_film or self.use_spatial_film:
+            self._reset_film_parameters()
+
+        # logger.info(
+        #     "number of parameters: %e", sum(p.numel() for p in self.parameters())
+        # )
+
+    def _reset_film_parameters(self):
+        film_layers = []
+        if self.use_sigma_film:
+            film_layers.extend([self.state_film, self.action_film, self.output_film])
+            if self.goal_conditioned:
+                film_layers.append(self.goal_film)
+        # [SPATIAL_FILM_FIX] SpatialFiLMLayer도 reset_parameters() 보유 — 동일하게 호출
+        if self.use_spatial_film:
+            film_layers.extend([
+                self.spatial_state_film,
+                self.spatial_action_film,
+                self.spatial_output_film,
+            ])
+            if self.goal_conditioned:
+                film_layers.append(self.spatial_goal_film)
+
+        for layer in film_layers:
+            layer.reset_parameters()
+    def _init_weights(self, module):
+        if isinstance(module, (nn.Linear, nn.Embedding)):
+            torch.nn.init.normal_(module.weight, mean=0.0, std=0.02)
+            if isinstance(module, nn.Linear) and module.bias is not None:
+                torch.nn.init.zeros_(module.bias)
+        elif isinstance(module, nn.LayerNorm):
+            torch.nn.init.zeros_(module.bias)
+            torch.nn.init.ones_(module.weight)
+
+    def forward(
+            self,
+            states,
+            actions,
+            lang_cond,
+            sigma
+    ):
+
+        if len(states.size()) != 3:
+            states = states.unsqueeze(0)
+
+        # [SPATIAL_FILM] Split states into global tokens (sequence) and spatial tokens (conditioning)
+        if self.use_spatial_film:
+            global_states = states[:, :self.num_global_tokens, :]   # (B, num_global_tokens, latent_dim)
+            spatial_states = states[:, self.num_global_tokens:, :]  # (B, num_spatial_tokens, latent_dim)
+            spatial_cond = spatial_states.mean(dim=1)               # (B, latent_dim)
+            spatial_cond = self.spatial_proj(spatial_cond)          # (B, spatial_film_dim)
+            # [SPATIAL_DIAG] trainer가 W&B 로깅에 사용할 수 있도록 저장
+            self._last_spatial_cond = spatial_cond.detach()
+            spatial_cond_emb = spatial_cond.unsqueeze(1)            # (B, 1, spatial_film_dim)
+            states = global_states                                  # (B, num_global_tokens, latent_dim)
+
+        # t for the states does not mean the time, but the number of inputs tokens
+        b, t, dim = states.size()
+        _, t_a, _ = actions.size()
+
+        if not torch.is_tensor(sigma):
+            sigma = torch.tensor(sigma, device=states.device, dtype=states.dtype)
+        else:
+            sigma = sigma.to(states.device)
+
+        if sigma.dim() == 0:
+            sigma = sigma.unsqueeze(0)
+        elif sigma.dim() > 1:
+            sigma = sigma.view(sigma.size(0))
+
+        emb_t = self.sigma_emb(sigma)
+        # [SPATIAL_FILM_FIX] emb_t에 pos_emb[0:1] 적용 — 오프셋 수정
+        if self.use_pos_emb:
+            emb_t = emb_t + self.pos_emb[:, 0:1, :]
+
+        if self.goal_conditioned:
+            lang_embed = self.lang_emb(lang_cond)
+            if self.use_sigma_film:
+                lang_embed = self.goal_film(lang_embed, emb_t)
+            # [SPATIAL_FILM]
+            if self.use_spatial_film:
+                lang_embed = self.spatial_goal_film(lang_embed, spatial_cond_emb)
+            if self.use_pos_emb:
+                # [SPATIAL_FILM_FIX] 인덱스 +1 shift (emb_t가 index 0을 차지)
+                lang_embed += self.pos_emb[:, 1:1 + self.lang_tok_len, :]
+            goal_x = self.drop(lang_embed)
+
+        state_embed = self.tok_emb(states)
+        if self.use_sigma_film:
+            state_embed = self.state_film(state_embed, emb_t)
+        # [SPATIAL_FILM]
+        if self.use_spatial_film:
+            state_embed = self.spatial_state_film(state_embed, spatial_cond_emb)
+        if self.use_pos_emb:
+            # [SPATIAL_FILM_FIX] 인덱스 +1 shift
+            state_embed += self.pos_emb[:, 1 + self.lang_tok_len:1 + self.lang_tok_len + t, :]
+        state_x = self.drop(state_embed)
+
+        action_embed = self.action_emb(actions)
+        if self.use_sigma_film:
+            action_embed = self.action_film(action_embed, emb_t)
+        # [SPATIAL_FILM]
+        if self.use_spatial_film:
+            action_embed = self.spatial_action_film(action_embed, spatial_cond_emb)
+        if self.use_pos_emb:
+            # [SPATIAL_FILM_FIX] 인덱스 +1 shift
+            action_embed += self.pos_emb[:, 1 + self.lang_tok_len + t:1 + self.lang_tok_len + t + t_a, :]
+        action_x = self.drop(action_embed)
+
+        if self.goal_conditioned:
+            input_seq = torch.cat([emb_t, goal_x, state_x, action_x], dim=1)
+        else:
+            input_seq = torch.cat([emb_t, state_x, action_x], dim=1)
+
+        if self.use_ada_conditioning:
+            encoder_output = self.encoder(input_seq, emb_t)
+        else:
+            encoder_output = self.encoder(input_seq)
+
+        if self.use_action_decoder:
+            context_len = self.seq_size - self.action_seq_len
+            context_with_time = context_len + 1
+            encoder_memory = encoder_output[:, :context_with_time, :]
+            action_tokens = encoder_output[:, -self.action_seq_len:, :]
+            decoded_actions = self.action_decoder(
+                encoder_memory,
+                action_tokens=action_tokens,
+                sigma_embedding=emb_t
+            )
+        else:
+            decoded_actions = encoder_output[:, -self.action_seq_len:, :]
+
+        if self.use_sigma_film:
+            decoded_actions = self.output_film(decoded_actions, emb_t)
+        # [SPATIAL_FILM]
+        if self.use_spatial_film:
+            decoded_actions = self.spatial_output_film(decoded_actions, spatial_cond_emb)
+
+        pred_actions = self.action_pred(decoded_actions)
+
+        return pred_actions

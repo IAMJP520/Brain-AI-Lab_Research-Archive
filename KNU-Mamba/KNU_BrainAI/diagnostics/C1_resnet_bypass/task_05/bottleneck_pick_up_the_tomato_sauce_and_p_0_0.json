@@ -1,0 +1,17 @@
+{
+  "Multi-cam global tokens  (B,2,256)": 0.996209979057312,
+  "Multi-cam spatial tokens (B,2,256)": 0.9505290985107422,
+  "Vision tok_emb (state\u2192Mamba input)": 0.9975939989089966,
+  "Mamba layer 2 output (full seq)": 0.9943243861198425,
+  "Mamba layer 4 output (full seq)": 0.9898561239242554,
+  "Mamba output (full sequence)": 0.9929735660552979,
+  "Mamba output (action slice)": 0.9946026802062988,
+  "  spatial_cond (FiLM cond signal, B\u00d7dim)": 0.9945932030677795,
+  "  Before spatial_output_film (Mamba\u2192FiLM in)": 0.9946026802062988,
+  "  After  spatial_output_film (decoded acts)": 0.9925652742385864,
+  "  FiLM gamma (spatial_output_film.scale)": 0.9976328611373901,
+  "  FiLM beta  (spatial_output_film.shift)": 0.9953979253768921,
+  "Pre-action feature (\u2192action_pred)": 0.9925652742385864,
+  "Velocity pred (last denoise step)": 0.9991836547851562,
+  "Final denoised action": 0.9961342215538025
+}

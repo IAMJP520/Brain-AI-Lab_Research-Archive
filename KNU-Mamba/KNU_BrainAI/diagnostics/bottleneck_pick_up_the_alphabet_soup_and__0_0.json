@@ -1,0 +1,22 @@
+{
+  "DINOv2 CLS token (avg cam)": 0.9134740829467773,
+  "DINOv2 patch tokens (avg cam)": 0.7964280843734741,
+  "Global proj  CLS\u2192256 (avg cam)": 0.5387353897094727,
+  "LangAttnPool cross-attn raw (avg cam)": 0.8061317205429077,
+  "LangAttnPool out_proj patches\u2192256 (avg cam)": 0.8878636956214905,
+  "Multi-cam global tokens  (B,2,256)": 0.5469669103622437,
+  "Multi-cam spatial tokens (B,2,256)": 0.9342643022537231,
+  "Vision tok_emb (state\u2192Mamba input)": 0.5795907378196716,
+  "Mamba layer 2 output (full seq)": 0.9314812421798706,
+  "Mamba layer 4 output (full seq)": 0.9573954343795776,
+  "Mamba output (full sequence)": 0.902767539024353,
+  "Mamba output (action slice)": 0.994414746761322,
+  "  spatial_cond (FiLM cond signal, B\u00d7dim)": 0.9845879077911377,
+  "  Before spatial_output_film (Mamba\u2192FiLM in)": 0.994414746761322,
+  "  After  spatial_output_film (decoded acts)": 0.9945762753486633,
+  "  FiLM gamma (spatial_output_film.scale)": 0.995673656463623,
+  "  FiLM beta  (spatial_output_film.shift)": 0.9901465177536011,
+  "Pre-action feature (\u2192action_pred)": 0.994079053401947,
+  "Velocity pred (last denoise step)": 0.997134804725647,
+  "Final denoised action": 0.9984323382377625
+}

@@ -1,0 +1,68 @@
+{
+  "overall_mse_norm": 0.0024690193737723996,
+  "overall_mse_raw": 0.00112068275708173,
+  "per_task": [
+    {
+      "task": "pick_up_the_alphabet_soup_and_place_it_in_the_basket",
+      "n_elements": 1750,
+      "mse_norm": 0.0025751096968139923,
+      "mse_raw": 0.0009951767147119556
+    },
+    {
+      "task": "pick_up_the_bbq_sauce_and_place_it_in_the_basket",
+      "n_elements": 1750,
+      "mse_norm": 0.0030552276713507517,
+      "mse_raw": 0.001133636087179184
+    },
+    {
+      "task": "pick_up_the_butter_and_place_it_in_the_basket",
+      "n_elements": 1750,
+      "mse_norm": 0.002557231130344527,
+      "mse_raw": 0.0011621472308678286
+    },
+    {
+      "task": "pick_up_the_chocolate_pudding_and_place_it_in_the_basket",
+      "n_elements": 1750,
+      "mse_norm": 0.002046329949583326,
+      "mse_raw": 0.0010286636842148644
+    },
+    {
+      "task": "pick_up_the_cream_cheese_and_place_it_in_the_basket",
+      "n_elements": 1750,
+      "mse_norm": 0.0023033861964941024,
+      "mse_raw": 0.001261824158685548
+    },
+    {
+      "task": "pick_up_the_ketchup_and_place_it_in_the_basket",
+      "n_elements": 1750,
+      "mse_norm": 0.0024327569438942842,
+      "mse_raw": 0.0010984051318040915
+    },
+    {
+      "task": "pick_up_the_milk_and_place_it_in_the_basket",
+      "n_elements": 1750,
+      "mse_norm": 0.0026308003355349813,
+      "mse_raw": 0.0011807401816227607
+    },
+    {
+      "task": "pick_up_the_orange_juice_and_place_it_in_the_basket",
+      "n_elements": 1750,
+      "mse_norm": 0.002370567476110799,
+      "mse_raw": 0.0011892127549009664
+    },
+    {
+      "task": "pick_up_the_salad_dressing_and_place_it_in_the_basket",
+      "n_elements": 1750,
+      "mse_norm": 0.002327473284942763,
+      "mse_raw": 0.0012468062798891748
+    },
+    {
+      "task": "pick_up_the_tomato_sauce_and_place_it_in_the_basket",
+      "n_elements": 1750,
+      "mse_norm": 0.0023913110526544708,
+      "mse_raw": 0.0009102153469409261
+    }
+  ],
+  "training_loss_target": 0.00441,
+  "interpretation": "if overall_mse_norm \u2248 0.0044, model is healthy and the train\u2192sim gap is due to sim obs distribution. if overall_mse_norm >> 0.0044, train\u2192eval mode flipping (Dropout/BN/etc.) is the cause."
+}

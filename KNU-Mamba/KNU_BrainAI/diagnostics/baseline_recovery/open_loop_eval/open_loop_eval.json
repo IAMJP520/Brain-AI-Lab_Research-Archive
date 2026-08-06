@@ -1,0 +1,123 @@
+{
+  "decision": "PIXEL_GAP_CONFIRMED",
+  "decision_message": "MSE_overall=0.0023 < 0.01 \u2192 \ubaa8\ub378\uc774 \ud559\uc2b5 obs \ubd84\ud3ec\uc5d0\uc11c\ub294 GT\ub97c \uc815\ud655\ud788 \uc608\uce21. \ub530\ub77c\uc11c sim\uc5d0\uc11c\uc758 \uc2e4\ud328\ub294 obs distribution \ucc28\uc774 (\ud53d\uc140 gap)\uc5d0\uc11c \ubc1c\uc0dd. **augmentation\uc744 1\uc21c\uc704 ablation\uc73c\ub85c \uc9c4\ud589**.",
+  "chunk_asymmetry_message": "chunk_pos[4] / chunk_pos[0] = 1.0\u00d7 \u2192 chunk-level\uc740 \uade0\ud615\uc7a1\ud798",
+  "config": {
+    "demos_per_task": 5,
+    "obs_timesteps_per_demo": 30,
+    "action_seq_len": 5,
+    "checkpoint": "/home/HDD/jpjang_HDD/KNU-Mamba/KNU_BrainAI/runs/libero_object_spatial_film_dinov2_bypass_lang_attn_pool_spatial_direct_bypass_direct_regr_deep_head_equiv_l0.5_w20_eoa_w0.5/2026-04-02/05-09-30/final_model.pth"
+  },
+  "mse_overall_normalized": 0.00230627032319899,
+  "training_loss_reference": 0.00441,
+  "mse_per_chunk_position": [
+    0.002544785753083306,
+    0.002226333199530454,
+    0.0020750825085150085,
+    0.0021717193262934934,
+    0.002513430828572689
+  ],
+  "mse_per_joint": {
+    "joint1": 0.003364030848634322,
+    "joint2": 0.003551587460384747,
+    "joint3": 0.0020428148005396073,
+    "joint4": 0.0024628081857029508,
+    "joint5": 0.002068691838127419,
+    "joint6": 0.0024043965408619577,
+    "gripper": 0.00024956258814192724
+  },
+  "mse_per_chunk_pos_per_joint": {
+    "chunk_0": {
+      "joint1": 0.003926951023306942,
+      "joint2": 0.004147120596722859,
+      "joint3": 0.0020835053710443474,
+      "joint4": 0.0026601802984890033,
+      "joint5": 0.0021027026871708117,
+      "joint6": 0.002639773567543621,
+      "gripper": 0.0002532667273055627
+    },
+    "chunk_1": {
+      "joint1": 0.003231336199834395,
+      "joint2": 0.003430023749075287,
+      "joint3": 0.0018991229939457298,
+      "joint4": 0.002451973655973475,
+      "joint5": 0.0019615657003436418,
+      "joint6": 0.002374485909452373,
+      "gripper": 0.000235824188088273
+    },
+    "chunk_2": {
+      "joint1": 0.0029667349775794115,
+      "joint2": 0.003065725116705566,
+      "joint3": 0.0018383241119130239,
+      "joint4": 0.0022741258870368286,
+      "joint5": 0.001939022676034161,
+      "joint6": 0.00219401309846312,
+      "gripper": 0.000247631691872949
+    },
+    "chunk_3": {
+      "joint1": 0.003068291235485051,
+      "joint2": 0.0032738844044490063,
+      "joint3": 0.0019950330677677578,
+      "joint4": 0.0023122722203518325,
+      "joint5": 0.002063138571287958,
+      "joint6": 0.0022413193635695806,
+      "gripper": 0.000248096421143264
+    },
+    "chunk_4": {
+      "joint1": 0.003626840806965811,
+      "joint2": 0.0038411834349710143,
+      "joint3": 0.0023980884580271774,
+      "joint4": 0.0026154888666636146,
+      "joint5": 0.002277029555800523,
+      "joint6": 0.0025723907652810928,
+      "gripper": 0.0002629939122995874
+    }
+  },
+  "mse_per_timestep_bin": {
+    "t\u2208[0,25)": 0.002286227980852127,
+    "t\u2208[25,75)": 0.0024064820353473936,
+    "t\u2208[75,9999)": 0.0
+  },
+  "mse_per_task": {
+    "pick_up_the_alphabet_soup_and_place_it_in_the_basket": {
+      "mse_norm": 0.0025219878174719355,
+      "n_elements": 5250
+    },
+    "pick_up_the_bbq_sauce_and_place_it_in_the_basket": {
+      "mse_norm": 0.0026344838516697998,
+      "n_elements": 5250
+    },
+    "pick_up_the_butter_and_place_it_in_the_basket": {
+      "mse_norm": 0.0024480573027616456,
+      "n_elements": 5250
+    },
+    "pick_up_the_chocolate_pudding_and_place_it_in_the_basket": {
+      "mse_norm": 0.002084998271827187,
+      "n_elements": 5250
+    },
+    "pick_up_the_cream_cheese_and_place_it_in_the_basket": {
+      "mse_norm": 0.0022919135562011173,
+      "n_elements": 5250
+    },
+    "pick_up_the_ketchup_and_place_it_in_the_basket": {
+      "mse_norm": 0.001974505809268781,
+      "n_elements": 5250
+    },
+    "pick_up_the_milk_and_place_it_in_the_basket": {
+      "mse_norm": 0.002266705224911372,
+      "n_elements": 5250
+    },
+    "pick_up_the_orange_juice_and_place_it_in_the_basket": {
+      "mse_norm": 0.002113962230760427,
+      "n_elements": 5250
+    },
+    "pick_up_the_salad_dressing_and_place_it_in_the_basket": {
+      "mse_norm": 0.002421656671024504,
+      "n_elements": 5250
+    },
+    "pick_up_the_tomato_sauce_and_place_it_in_the_basket": {
+      "mse_norm": 0.0023044324967832794,
+      "n_elements": 5250
+    }
+  }
+}

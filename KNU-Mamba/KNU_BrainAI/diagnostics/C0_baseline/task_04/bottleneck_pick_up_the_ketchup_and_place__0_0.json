@@ -1,0 +1,11 @@
+{
+  "Multi-cam global tokens  (B,2,256)": 0.9061258435249329,
+  "Vision tok_emb (state\u2192Mamba input)": 0.904678225517273,
+  "Mamba layer 2 output (full seq)": 0.9207426309585571,
+  "Mamba layer 4 output (full seq)": 0.7988153696060181,
+  "Mamba output (full sequence)": 0.9349772930145264,
+  "Mamba output (action slice)": 0.9291927814483643,
+  "Pre-action feature (\u2192action_pred)": 0.9291927814483643,
+  "Velocity pred (last denoise step)": 0.9859400391578674,
+  "Final denoised action": 0.9606388211250305
+}

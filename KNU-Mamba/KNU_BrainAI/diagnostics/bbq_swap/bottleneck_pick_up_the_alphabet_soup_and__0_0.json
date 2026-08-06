@@ -1,0 +1,17 @@
+{
+  "DINOv2 CLS token (avg cam)": 0.9528812170028687,
+  "DINOv2 patch tokens (avg cam)": 0.9110703468322754,
+  "Global proj  CLS\u2192256 (avg cam)": 0.8336907625198364,
+  "Spatial pool patches\u21924\u00d74 (avg cam)": 0.9682962894439697,
+  "Spatial proj patches\u2192256 (avg cam)": 0.9809436202049255,
+  "Multi-cam global tokens  (B,2,256)": 0.7767332196235657,
+  "Multi-cam spatial tokens (B,2,256)": 0.968288779258728,
+  "Vision tok_emb (state\u2192Mamba input)": 0.7827333211898804,
+  "Mamba layer 2 output (full seq)": 0.9721376299858093,
+  "Mamba layer 4 output (full seq)": 0.9738057255744934,
+  "Mamba output (full sequence)": 0.9738430976867676,
+  "Mamba output (action slice)": 0.9860473871231079,
+  "Pre-action feature (\u2192action_pred)": 0.9837877154350281,
+  "Velocity pred (last denoise step)": 0.9987158179283142,
+  "Final denoised action": 0.9990622401237488
+}

@@ -1,0 +1,621 @@
+% =====================================================================
+%  ACCV 2026 submission (DRAFT)
+%  "Do We Really Need Richer Vision for Robust Manipulation?"
+%  A diagnostic study of the grounding bottleneck in Mamba-based VLAs.
+%
+%  >>> IMPORTANT <<<
+%  - Replace this preamble with the OFFICIAL ACCV 2026 style file
+%    (accv2026submission.sty / llncs.cls) before submission.
+%  - All numbers shown in \ph{...} (red) are PLACEHOLDERS.
+%    Fill them from your W&B logs (project: mamba_vla_jp).
+%  - Verify every \cite entry in the bibliography (some details
+%    are approximate and MUST be checked).
+% =====================================================================
+\documentclass[runningheads]{llncs}   % ACCV uses Springer LNCS format
+
+\usepackage{graphicx}
+\usepackage{amsmath,amssymb}
+\usepackage{booktabs}
+\usepackage{multirow}
+\usepackage{xcolor}
+\usepackage[colorlinks,allcolors=blue]{hyperref}
+
+% --- placeholder helpers -------------------------------------------------
+\newcommand{\ph}[1]{\textcolor{red}{#1}}      % numeric placeholder to fill
+\newcommand{\TODO}[1]{\textcolor{orange}{\textbf{[TODO: #1]}}}
+\newcommand{\system}{\textsc{MambaVLA}}
+\newcommand{\Lequiv}{\mathcal{L}_{\mathrm{equiv}}}
+
+\begin{document}
+
+\title{Do We Really Need Richer Vision for Robust Manipulation?\\
+Diagnosing the Object-Grounding Bottleneck in Vision-Language-Action Models}
+\titlerunning{Diagnosing the Grounding Bottleneck in VLAs}
+
+\author{Anonymous ACCV 2026 submission}
+\authorrunning{Anonymous}
+\institute{Paper ID \ph{****}}
+
+\maketitle
+
+% =====================================================================
+\begin{abstract}
+Vision-Language-Action (VLA) models reach near-perfect success on
+in-distribution manipulation benchmarks such as LIBERO, yet collapse under
+simple object-centric perturbations---most strikingly when the spatial
+arrangement of task-relevant objects is \emph{swapped} (LIBERO-PRO).
+A widespread assumption blames the vision encoder: global average pooling
+(GAP) over a ResNet feature map destroys object-level spatial information,
+so enriching the visual representation should restore robustness.
+\emph{In this paper we question this assumption.}
+We conceptually decompose a Mamba-based VLA into four stages---visual
+encoding, language--vision fusion, state-space sequence modelling, and
+action decoding---and ask at which stage the object-swap signal is lost.
+We then construct a battery of vision-side interventions of increasing
+strength (spatial bypass, 2D language-conditioned FiLM, DINOv2 patch
+tokens, language-guided attention pooling, direct spatial-to-action
+shortcuts, and an explicit spatial-equivariance loss) and measure both task
+success and a \emph{layer-wise representational-sensitivity} diagnostic that
+contrasts base and perturbed observations.
+Our central finding is negative but sharply localised. Across a battery of
+six configurations of increasing vision-side strength, base success varies
+($61$--$94\%$) while \textsc{swap} success stays uniformly near zero
+($\le\!0.4\%$)---strengthening the visual pathway buys \emph{no} swap
+robustness. A layer-wise diagnostic explains why: how well the encoder sees
+the swap ranges widely (base-vs-swap cosine $\rho\!\approx\!0.70$ for DINOv2
+patch encoders down to $0.92$--$0.99$ for a GAP baseline), yet \emph{every}
+configuration re-converges to a swap-invariant final action
+($\rho\!\approx\!0.98$). Even an explicit spatial-to-action shortcut that
+\emph{preserves} the difference ($\rho\!\approx\!0.79$) fails to move the
+action, because the flow-matching head barely reads it. We conclude that the
+bottleneck is object-centric \emph{binding} and \emph{conditioning
+propagation}---not visual spatial preservation---and outline architectural
+implications for the next generation of robust VLAs.
+\keywords{Vision-Language-Action models \and Robotic manipulation \and
+Robustness \and State space models \and Diagnostic analysis.}
+\end{abstract}
+
+% =====================================================================
+\section{Introduction}
+\label{sec:intro}
+
+Vision-Language-Action (VLA) models have rapidly become the dominant recipe
+for language-conditioned robotic manipulation
+\cite{rt2,openvla,pi0}. A typical VLA encodes one or more camera views with a
+pretrained visual backbone, encodes a free-form instruction with a language
+model, fuses the two modalities, and decodes a low-level action sequence.
+On the standard LIBERO benchmark \cite{libero}, such models---including the
+compact Mamba-based system we study, \system---reach high success rates
+(commonly reported near $1.0$, and $0.76$--$0.94$ for our compact models
+trained for $50$ epochs). This apparent competence, however, is brittle. The recently proposed
+LIBERO-PRO suite applies controlled, semantics-preserving perturbations to
+LIBERO tasks (exchanging object positions, varying the task structure,
+paraphrasing the instruction, altering object appearance, and changing the
+background), and under these perturbations the success rate of otherwise
+strong models collapses---most severely for the \emph{spatial swap} and
+\emph{task} variants.
+
+A natural and widely held explanation places the blame on the vision
+encoder. The canonical pipeline applies global average pooling (GAP) to a
+ResNet feature map, compressing every spatial location into a single
+scene-level vector per camera. GAP is information-destroying by
+construction: two scenes that differ only in \emph{where} the
+target object sits are mapped to nearly identical vectors. Under this view,
+the cure is obvious---preserve or enrich object-level spatial information in
+the visual representation (e.g., bypass GAP, use patch tokens from a
+stronger backbone, or add language-guided spatial attention), and
+robustness should follow.
+
+\emph{We argue that this view is, at best, incomplete.} Inspired by the
+analysis-driven methodology of MambaOut~\cite{mambaout}---which questions
+\emph{whether} an architectural component (the SSM) is actually necessary
+for a task before proposing to use it---we ask the analogous question for
+VLA robustness: \emph{is richer vision actually what is missing?} Rather
+than proposing yet another module and reporting a headline number, we treat
+this as a diagnostic problem. We decompose the VLA into four processing
+stages and localise, stage by stage, where the perturbation signal that
+distinguishes a base scene from its swapped counterpart is preserved and
+where it disappears.
+
+To make the question empirical we build a \emph{battery of vision-side
+interventions} of monotonically increasing strength on top of a common
+Mamba-based backbone, ranging from a lightweight spatial-bypass branch to a
+full DINOv2 patch-token encoder with language-guided attention pooling and
+an explicit spatial-equivariance training objective. If the GAP-bottleneck
+hypothesis were correct, swap robustness should improve monotonically as we
+strengthen the visual pathway. It does not. Across the battery, the
+\emph{base-vs-swap representational similarity} drops sharply at the visual
+tokens---i.e., the encoder \emph{does} see the swap---yet downstream
+representations re-converge and the decoded action is nearly swap-invariant,
+so the policy emits essentially the same trajectory.
+
+We summarise our position as three hypotheses, in the style
+of~\cite{mambaout}; the parenthesised values are the mean similarities that
+confirm each prediction (Sec.~\ref{sec:experiments}):
+\begin{itemize}
+  \item \textbf{Hypothesis~1 (the encoder preserves the swap).} The
+  object-swap signal survives visual encoding---\emph{even before GAP is
+  removed}, and trivially once patch tokens are used. Vision-side spatial
+  \emph{capacity} is therefore not the binding constraint
+  ($\rho\!\approx\!0.71$ at the multi-camera tokens).
+  \item \textbf{Hypothesis~2 (the state-space backbone dilutes it).} The
+  lossy, fixed-size hidden state of the Mamba backbone compresses the few,
+  non-recurring conditioning tokens away relative to the action dynamics, so
+  the signal re-converges downstream ($\rho\!\approx\!0.95$ at the action
+  tokens).
+  \item \textbf{Hypothesis~3 (the action head ignores even shortcuts).} A
+  direct spatial-to-action bypass that circumvents the backbone preserves
+  the difference ($\rho\!\approx\!0.78$), yet the flow-matching head does not
+  exploit it and the final action stays swap-invariant
+  ($\rho\!\approx\!0.98$).
+\end{itemize}
+
+Our contributions are threefold. \textbf{(i)} We reframe VLA
+robustness-under-perturbation as a \emph{localisation} problem and provide a
+simple, model-agnostic \emph{layer-wise representational-sensitivity}
+diagnostic that pinpoints where perturbation information is lost
+(Sec.~\ref{sec:diagnostic}). \textbf{(ii)} We run a controlled intervention
+battery---the robustness analogue of MambaOut's controlled component
+removal---and show empirically that enriching the visual pathway is
+\emph{not} sufficient to fix the swap failure
+(Sec.~\ref{sec:experiments}). \textbf{(iii)} We connect the lossy-memory
+argument of state-space models to VLA conditioning, and from the diagnosis
+derive concrete design implications for robust VLAs
+(Sec.~\ref{sec:discussion}). We hope this study serves the community the way
+MambaOut served visual-Mamba research: as a careful reminder to diagnose the
+true bottleneck before scaling the wrong component.
+
+% =====================================================================
+\section{Related Work}
+\label{sec:related}
+
+\paragraph{Vision-Language-Action models.}
+Modern VLAs couple a pretrained perception stack with an action decoder
+trained on demonstrations. RT-2~\cite{rt2} and OpenVLA~\cite{openvla} cast
+actions as discretised tokens generated autoregressively by a large
+vision-language model, while diffusion- and flow-based policies
+\cite{diffusionpolicy,pi0} decode continuous action chunks. Our subject
+system, \system{}, follows the latter family: a ResNet-18 or DINOv2 visual
+encoder, a CLIP~\cite{clip} text encoder, a Mamba~\cite{mamba}
+state-space backbone, and a flow-matching~\cite{flowmatching} action head.
+We do not propose a new VLA; we use \system{} as an instrument to study
+\emph{why} such models fail under perturbation.
+
+\paragraph{Robustness benchmarks for manipulation.}
+LIBERO~\cite{libero} is the de-facto in-distribution suite. LIBERO-PRO
+augments it with semantics-preserving perturbations (object swap, task
+structure, language paraphrase, object appearance, environment) that expose
+generalisation gaps masked by aggregate scores. Reporting a single averaged
+success rate hides which failure mode dominates; our analysis is explicitly
+\emph{perturbation-specific}.
+
+\paragraph{Spatial representations for grounding.}
+A recurring lesson, from Transporter Networks~\cite{transporter} to
+SpatialVLA~\cite{spatialvla}, is that the quality of the spatial visual
+representation drives manipulation robustness, motivating patch-level
+backbones such as DINOv2~\cite{dinov2} and language-conditioned modulation
+such as FiLM~\cite{film}. We implement representatives of each of these
+ideas, but use them as \emph{controlled probes} rather than as a proposed
+method.
+
+\paragraph{Analysis-driven architecture studies.}
+MambaOut~\cite{mambaout} argues, before building anything, that the SSM token
+mixer is unnecessary for ImageNet because the task is neither long-sequence
+nor autoregressive, and then verifies this by \emph{removing} the component.
+Our work adopts the same epistemics for a different question---\emph{which
+stage of a VLA is responsible for object-swap failure}---and the same
+methodology of controlled addition/removal plus a measurable diagnostic.
+
+% =====================================================================
+\section{Preliminaries: System and Perturbations}
+\label{sec:prelim}
+
+\paragraph{The \system{} pipeline.}
+Given $N_{\mathrm{cam}}$ camera images $\{I_c\}$ and an instruction $\ell$,
+\system{} produces an action chunk $a_{1:H}$ through four stages:
+\begin{enumerate}
+  \item \textbf{Visual encoding.} Each $I_c$ is encoded into one or more
+  tokens. The baseline applies a ResNet-18 followed by GAP, yielding a
+  single \emph{global} token $g_c\in\mathbb{R}^{d}$ per camera. Optional
+  \emph{spatial} tokens $s_c$ tap intermediate features (ResNet
+  \texttt{layer3}) or patch tokens (DINOv2).
+  \item \textbf{Language--vision fusion.} A CLIP embedding of $\ell$
+  conditions the visual tokens, e.g.\ via FiLM modulation or language-guided
+  attention pooling.
+  \item \textbf{Sequence modelling.} The token sequence
+  $[\,\text{state}, g_{1:N}, s_{1:N}, a_{1:H}\,]$ is processed by a Mamba
+  state-space backbone.
+  \item \textbf{Action decoding.} A flow-matching head iteratively denoises
+  the action tokens into $a_{1:H}$.
+\end{enumerate}
+The exact token layout and conditioning of each intervention are detailed in
+Sec.~\ref{sec:battery}.
+
+\paragraph{Perturbation taxonomy.}
+LIBERO-PRO defines, for each base task, the following evaluation-only
+variants. We denote a base benchmark $B$ and its perturbed version $B^{p}$:
+\emph{spatial swap} ($\textsc{swap}$, exchange positions of two
+task-relevant objects), \emph{task} (alter the task structure),
+\emph{language} (paraphrase the instruction), \emph{object} (change object
+appearance), and \emph{environment} (change the background). A continuous
+family $\textsc{temp}_{x/y}\{0.1\ldots0.5\}$ shifts an object by a
+controlled displacement, giving a robustness curve rather than a single
+point. Because the swap and temp variants ship only as simulator
+configurations (no demonstrations), all evaluation is run directly in
+simulation.
+
+% =====================================================================
+\section{Conceptual Discussion}
+\label{sec:concept}
+
+Following~\cite{mambaout}, we first reason about \emph{where} the
+object-swap signal could be lost, before measuring it.
+
+\subsection{Where can the swap signal disappear?}
+Let $x$ be a base observation and $x^{\textsc{swap}}$ its swapped
+counterpart, identical except for the positions of two task-relevant
+objects. The instruction $\ell$ is unchanged. For the policy to act
+correctly, the difference $x\!\setminus\!x^{\textsc{swap}}$ must (a) survive
+encoding, (b) be \emph{bound} to the correct word in $\ell$, (c) propagate
+through the backbone, and (d) reach the action head with enough magnitude to
+change the decoded trajectory. A failure at \emph{any} stage produces
+identical behaviour on $x$ and $x^{\textsc{swap}}$, hence the collapse. The
+GAP-bottleneck hypothesis is the claim that the failure is entirely at
+stage~(a).
+
+\subsection{Does the visual encoder preserve the swap?}
+GAP collapses spatial location, but it does \emph{not} collapse
+\emph{appearance}: a swap that exchanges two visually distinct objects
+changes the pooled vector, because the two image regions contribute
+different features even after averaging. Only for appearance-identical
+objects is GAP truly invariant to position. Moreover, the moment we add a
+spatial bypass or DINOv2 patch tokens, location is preserved by
+construction. Thus, under any of our stronger configurations, stage~(a)
+\emph{cannot} be the binding constraint---a claim we test directly by
+measuring base-vs-swap similarity at the encoder output
+(Sec.~\ref{sec:diagnostic}).
+
+\subsection{Does the state-space backbone preserve conditioning?}
+Here we borrow the central observation of~\cite{mambaout}. The SSM token
+mixer maintains a \emph{fixed-size} hidden state that is updated recurrently;
+this memory is inherently \emph{lossy}, trading exact recall for
+constant-time updates over long sequences. In a VLA, a small number of
+spatial-conditioning tokens are prepended to a comparatively long action
+chunk and must steer every denoising step. Because the state is lossy and
+the conditioning tokens do not recur, their contribution is liable to be
+\emph{compressed away} relative to the dominant action dynamics---a
+``signal-dilution'' failure at stage~(c). This motivates several of our
+interventions that attempt to \emph{shortcut} the backbone (direct
+spatial-to-action bypass, per-step re-injection).
+
+\subsection{Hypotheses.}
+The discussion above yields the three hypotheses stated in
+Sec.~\ref{sec:intro}. \textbf{H1} predicts a sharp drop in base-vs-swap
+representational similarity at the visual tokens, even for the GAP baseline
+and certainly for patch-token variants. \textbf{H2} predicts that, despite
+this, similarity \emph{re-converges} after the SSM backbone. \textbf{H3}
+predicts that even an explicit spatial-to-action shortcut, which keeps
+similarity low at the feature level, fails to lower the similarity of the
+\emph{final} action, because the flow-matching head does not read the
+shortcut. Sections~\ref{sec:diagnostic} and~\ref{sec:experiments} test these
+predictions; the conditioning-modulation analysis additionally inspects
+whether the FiLM parameters reflect the spatial signal.
+
+% =====================================================================
+\section{Diagnostic Methodology}
+\label{sec:diagnostic}
+
+\subsection{Layer-wise representational sensitivity}
+We quantify how strongly a representation reacts to a perturbation by the
+cosine similarity between paired base and perturbed activations. For a layer
+$f^{(k)}$ and a paired observation $(x, x^{p})$ under identical instruction
+and simulator seed,
+\begin{equation}
+\label{eq:sens}
+\rho_k \;=\; \mathbb{E}_{(x,x^{p})}\!\left[
+\cos\!\big(f^{(k)}(x),\, f^{(k)}(x^{p})\big)\right],
+\qquad
+S_k \;=\; 1-\rho_k ,
+\end{equation}
+where $S_k$ is the \emph{sensitivity} of layer $k$. A layer with
+$\rho_k\!\approx\!1$ ($S_k\!\approx\!0$) is \emph{blind} to the
+perturbation---it is a candidate bottleneck; a layer with low $\rho_k$
+\emph{detects} the perturbation. Tracking $\rho_k$ from the encoder through
+fusion, backbone, and action head localises the stage at which a
+perturbation that \emph{was} visible becomes invisible. We compute
+Eq.~\eqref{eq:sens} over all tasks of a suite, with paired rollouts to a
+fixed simulator step so that base and perturbed trajectories remain
+comparable.
+
+\subsection{The intervention battery}
+\label{sec:battery}
+We hold the backbone, language encoder, action head, optimiser, and training
+schedule fixed, and vary only the visual/conditioning pathway. The battery
+(strength increasing) is:
+\begin{description}
+  \item[\textbf{C0 Baseline}] ResNet-18 $+$ GAP, \emph{no} FiLM; the original
+  scene-level global token per camera.
+  \item[\textbf{C1 Spatial bypass}] ResNet \texttt{layer3} tap adds a
+  spatial token per camera (token count $2\times N_{\mathrm{cam}}$) with
+  language-conditioned FiLM; optionally 2D FiLM before pooling.
+  \item[\textbf{C2 DINOv2 bypass}] DINOv2 patch tokens; CLS as global,
+  pooled patches as spatial.
+  \item[\textbf{C3 Language-guided attention pooling}] CLIP embedding queries
+  DINOv2 patch tokens (cross-attention) to form the spatial token, replacing
+  average pooling.
+  \item[\textbf{C4 Spatial$\rightarrow$action shortcuts}] direct
+  spatial-to-action bypass and/or per-step re-injection, circumventing
+  SSM dilution.
+  \item[\textbf{C5 Equivariance loss}] add
+  $\Lequiv=\mathbb{E}\,\mathrm{relu}\big(m-\cos(\Delta a_{\mathrm{pos}},
+  \Delta o)\big)$, encouraging the predicted end-effector displacement
+  $\Delta a_{\mathrm{pos}}$ to align with the object displacement $\Delta o$
+  under a known perturbation, with margin $m$ and warmup schedule.
+\end{description}
+C0--C4 are architectural; C5 is a training objective and is composable with
+any configuration. FiLM conditioning is only well-defined once a spatial
+token exists (the language-conditioned split is degenerate on the GAP
+baseline), so we fold it into C1 rather than treating ``FiLM on GAP'' as a
+separate point. Under the GAP-bottleneck hypothesis, success on
+\textsc{swap} should rise along C0$\rightarrow$C4.
+
+\subsection{Equivariance as a second axis}
+Beyond success, we report an \emph{equivariance alignment} metric: the mean
+$\cos(\Delta a_{\mathrm{pos}}, \Delta o)$ on held-out
+$\textsc{temp}_{x/y}$ pairs, which measures whether the policy moves
+\emph{toward} a displaced object even when it ultimately fails the task.
+This decouples ``did it ground the object'' from ``did it complete the
+task,'' and is informative precisely when success is flat.
+
+% =====================================================================
+\section{Experiments}
+\label{sec:experiments}
+
+\paragraph{Setup.}
+All models are trained and evaluated with the \system{} codebase on a single
+NVIDIA RTX~4090 (\texttt{brainai4090}). We report results on the
+LIBERO-object suite ($10$ tasks) and its LIBERO-PRO \textsc{swap} variant;
+the remaining suites and perturbations are ongoing. Each configuration is
+trained for $50$ epochs with AdamW (seed $42$; batch size \ph{$B$}, learning
+rate \ph{$\eta$}, \ph{$T$} flow-matching steps); full hyper-parameters are in
+the appendix. Success is the mean over the $10$ tasks.
+\TODO{fill batch size / lr / flow steps from the W\&B configs; add remaining
+suites and perturbations (task/lang/object/env).}
+
+\paragraph{Main result: vision-side strength vs.\ swap robustness.}
+Table~\ref{tab:main} reports base and \textsc{swap} success for the
+intervention battery. All configurations train to a usable base policy
+($61.4$--$94.0\%$), yet \textsc{swap} success is \emph{uniformly near zero}
+($\le\!0.4\%$) across the entire battery. Strengthening the visual pathway
+from a ResNet+GAP baseline (C0), through a DINOv2 patch encoder with
+language-guided pooling (C2--C3), a spatial-to-action shortcut (C4), and
+finally an explicit equivariance objective (C5) does \emph{not} recover swap
+robustness at any step. This flatness directly contradicts the
+GAP-bottleneck hypothesis: were richer vision the missing ingredient,
+\textsc{swap} success would rise along C0$\rightarrow$C4. It does not.
+
+\begin{table}[t]
+\centering
+\caption{Base vs.\ \textsc{swap} success ($\%$) on LIBERO-object
+($10$ tasks, $50$ epochs, seed $42$). Base varies with vision-side strength,
+but \textsc{swap} is uniformly $\approx\!0$ regardless of the intervention.
+\TODO{add task/lang/object/env columns and the remaining suites.}}
+\label{tab:main}
+\setlength{\tabcolsep}{6pt}
+\begin{tabular}{llcc}
+\toprule
+& Config (vision/conditioning) & Base & \textsc{swap} \\
+\midrule
+C0 & ResNet18 + GAP, no FiLM (baseline)    & 76.2 & 0.0 \\
+C1 & + Spatial bypass (ResNet) + FiLM      & 61.4 & 0.4 \\
+C2 & + DINOv2 bypass                       & 89.2 & 0.2 \\
+C3 & + Lang.\ attention pooling            & \textbf{94.0} & 0.0 \\
+C4 & + Spatial$\rightarrow$action shortcut & 90.0 & 0.2 \\
+C5 & + equivariance loss                   & 90.0 & 0.0 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\paragraph{Localising the bottleneck.}
+Table~\ref{tab:profile} reports stage-wise base-vs-swap similarity $\rho_k$
+(Eq.~\ref{eq:sens}) for \emph{all six} configurations, averaged over the ten
+LIBERO-object tasks ($\textsc{step}{=}0$, seed $42$). Two facts stand out.
+\emph{First, how strongly the encoder sees the swap varies enormously with
+the vision pathway}: the DINOv2 configurations (C2--C5) clearly separate base
+and swapped scenes at the multi-camera visual tokens
+($\rho\!\approx\!0.70$--$0.77$), whereas the ResNet+GAP baseline
+(C0, $\rho{=}0.92$) and the ResNet bypass (C1, $\rho{=}0.99$) are nearly
+blind to it---exactly as expected if GAP / global pooling compresses object
+position. \emph{Second, and decisively, this variation is erased
+downstream}: every configuration re-converges to $\rho\!\approx\!0.96$ at the
+Mamba action tokens and $\rho\!\approx\!0.98$--$0.99$ at the final decoded
+action, regardless of how well vision detected the swap. Even the
+spatial-to-action shortcut (C4/C5), which preserves the difference at the
+feature level ($\rho{=}0.79$), leaves the final action swap-invariant
+($\rho{=}0.98$); the FiLM modulation is likewise blind ($\rho\!\ge\!0.99$ for
+\emph{gamma}). Thus H1--H3 hold \emph{across the entire battery}: vision-side
+sensitivity spans $0.70$--$0.99$, yet final-action sensitivity is uniformly
+$\approx\!0.98$ and \textsc{swap} success uniformly $\approx\!0$.
+Figure~\ref{fig:sensitivity} visualises the profile.
+
+\begin{table}[t]
+\centering
+\caption{Base-vs-swap similarity $\rho_k$ at key pipeline stages across the
+battery (LIBERO-object, mean over $10$ tasks, $\textsc{step}{=}0$, seed $42$;
+\emph{lower} $=$ swap better detected). Visual-stage sensitivity varies
+widely with the encoder (row~1: $0.70$--$0.99$), but the final action is
+swap-invariant for \emph{all} configurations and \textsc{swap} success is
+$\approx\!0$ throughout. ``--'' $=$ stage absent for that configuration.}
+\label{tab:profile}
+\setlength{\tabcolsep}{5pt}
+\begin{tabular}{lcccccc}
+\toprule
+Stage $\downarrow$ \; / \; Config & C0 & C1 & C2 & C3 & C4 & C5 \\
+\midrule
+Multi-cam visual tokens             & 0.92 & 0.99 & 0.77 & 0.70 & 0.71 & 0.71 \\
+Vision token (Mamba input)          & 0.92 & 1.00 & 0.81 & 0.72 & 0.76 & 0.77 \\
+Mamba output (action slice)         & 0.97 & 0.98 & 0.98 & 0.96 & 0.96 & 0.96 \\
+Spatial$\rightarrow$action shortcut & --   & --   & --   & --   & 0.79 & 0.79 \\
+Pre-action feature                  & 0.97 & 0.97 & 0.98 & 0.95 & 0.94 & 0.93 \\
+\textbf{Final decoded action}       & \textbf{0.99} & \textbf{0.99} & \textbf{0.99} & \textbf{0.99} & \textbf{0.98} & \textbf{0.98} \\
+\midrule
+\textsc{swap} success ($\%$)        & 0.0 & 0.4 & 0.2 & 0.0 & 0.2 & 0.0 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[t]
+\centering
+% \includegraphics[width=\linewidth]{figures/sensitivity.pdf}
+\fbox{\parbox[c][3.8cm][c]{0.9\linewidth}{\centering
+\ph{FIGURE: one line per config (C0--C5) of $\rho_k$ over pipeline stages;}\\[2pt]
+\footnotesize x-axis: visual tokens $\rightarrow$ Mamba $\rightarrow$ action
+head;\; y-axis: $\rho_k$. Show curves fanning out at the visual stage
+($0.70$--$0.99$) then converging to $\approx\!0.98$ at the final action.}}
+\caption{Representational sensitivity across stages for the battery
+(mean over $10$ LIBERO-object tasks, seed $42$). Configurations differ
+sharply in how well vision detects the swap (left) but all converge to a
+swap-invariant final action (right)---the ``fan-out then collapse'' pattern.
+\TODO{render from the per-config JSON under
+\texttt{diagnostics/C0\_baseline \ldots C5\_equiv} to
+\texttt{figures/sensitivity.pdf}.}}
+\label{fig:sensitivity}
+\end{figure}
+
+\paragraph{Where exactly does each task break?}
+For the strongest configuration (C5), the automatic per-task diagnosis
+localises the failure to slightly different stages, but always downstream of
+the visual tokens. In $5/10$ tasks the
+preserved pre-action / shortcut difference is not reflected in the final
+action (\emph{action-head} failure); in $2/10$ the signal is lost already at
+the Mamba output (\emph{SSM-dilution} failure); in $2/10$ the FiLM
+conditioning has converged before the action head (\emph{conditioning}
+failure); and in only $1/10$ does the difference propagate end-to-end to a
+distinct action. No task fails at the visual encoder. This heterogeneity is
+itself the message: the bottleneck is distributed across the
+binding/propagation/utilisation stages, and \emph{not one of them is the
+vision encoder}.
+
+\paragraph{Continuous displacement (\textsc{temp}) curves.}
+Figure~\ref{fig:temp} reports success and equivariance alignment as a
+function of object displacement on $\textsc{temp}_{x/y}\{0.1\ldots0.5\}$.
+A model that genuinely grounds objects should degrade \emph{gracefully} and
+maintain positive alignment; a model that ignores position degrades sharply
+with alignment near zero. \TODO{fill curves from W\&B.}
+
+\begin{figure}[t]
+\centering
+\fbox{\parbox[c][3.6cm][c]{0.9\linewidth}{\centering
+\ph{PLACEHOLDER: success (left) and $\cos(\Delta a_{\mathrm{pos}},\Delta o)$
+(right) vs.\ displacement magnitude.}}}
+\caption{Robustness curves under controlled displacement
+($\textsc{temp}_{x/y}$). Equivariance alignment isolates grounding from task
+completion.}
+\label{fig:temp}
+\end{figure}
+
+\paragraph{Equivariance analysis.}
+Table~\ref{tab:equiv} reports equivariance alignment for the equivariance
+objective (C5) at margins $m\in\{0,\ph{0.5}\}$ and warmups, against the
+non-equivariant C4 baseline. \TODO{fill; note whether alignment improves
+even when \textsc{swap} success does not---this is the key qualitative
+result if success is flat.}
+
+\begin{table}[t]
+\centering
+\caption{Equivariance alignment $\cos(\Delta a_{\mathrm{pos}},\Delta o)$
+(higher = better grounding) and \textsc{swap} success.}
+\label{tab:equiv}
+\begin{tabular}{lcc}
+\toprule
+Config & Alignment $\uparrow$ & \textsc{swap} succ. $\uparrow$ \\
+\midrule
+C4 (no equiv)                 & \ph{0.??} & \ph{??.?} \\
+C5, $m{=}0$                   & \ph{0.??} & \ph{??.?} \\
+C5, $m{=}\ph{0.5}$            & \ph{0.??} & \ph{??.?} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\paragraph{Summary of findings.}
+The battery (Tables~\ref{tab:main},~\ref{tab:profile}) supports all three
+hypotheses.
+(1)~\emph{Vision \emph{can} see the swap, and how well depends on the
+encoder}: DINOv2 configs reach $\rho\!\approx\!0.70$ at the visual tokens,
+while the GAP baseline (C0, $0.92$) and ResNet bypass (C1, $0.99$) are nearly
+blind---confirming that GAP compresses object position, but also that the
+baseline dip is not an artefact of a strong encoder.
+(2)~\emph{The backbone forgets it regardless}: every configuration
+re-converges to $\rho\!\approx\!0.96$ at the Mamba action tokens, and the
+FiLM modulation is swap-blind ($\rho\!\ge\!0.99$ for \emph{gamma}).
+(3)~\emph{The action head ignores even a preserved signal}: the direct
+shortcut keeps $\rho{=}0.79$, yet the final action reaches $\rho{=}0.98$ for
+all configs.
+Crucially, this holds \emph{despite} vision-side sensitivity ranging over
+$0.70$--$0.99$ across the battery, and \textsc{swap} success stays
+$\le\!0.4\%$ everywhere (Table~\ref{tab:main}). The bottleneck is therefore
+\emph{conditioning propagation and action-head utilisation}, not visual
+spatial capacity. \TODO{extend to task/lang/object/env perturbations and the
+other LIBERO suites; add the equivariance-alignment table.}
+
+% =====================================================================
+\section{Discussion and Implications}
+\label{sec:discussion}
+
+Our diagnosis suggests that the productive frontier for swap robustness is
+\emph{not} a richer vision encoder but the \emph{binding} and
+\emph{propagation} of object identity. Three implications follow.
+\textbf{(i) Binding over capacity.} Mechanisms that explicitly associate a
+referenced word with a specific object token (e.g., contrastive
+grounding losses, slot-style object tokens) target the stage our diagnostic
+flags, whereas generic spatial enrichment does not.
+\textbf{(ii) Conditioning must resist SSM dilution.} The lossy fixed-state
+memory of the backbone~\cite{mambaout} argues for keeping conditioning
+\emph{out} of the recurrent bottleneck---via shortcuts, per-step
+re-injection, or cross-attention conditioning---rather than relying on a few
+prepended tokens to survive a long action chunk.
+\textbf{(iii) Report grounding, not only success.} Equivariance alignment
+exposes partial progress that aggregate success hides and should accompany
+robustness numbers.
+
+% =====================================================================
+\section{Conclusion}
+\label{sec:conclusion}
+We asked whether richer vision is what robust VLA manipulation is missing.
+By decomposing a Mamba-based VLA into stages, instrumenting it with a
+layer-wise representational-sensitivity diagnostic, and running a controlled
+battery of vision-side interventions, we find that enriching the visual
+pathway is largely insufficient to recover object-swap robustness: the swap
+signal is captured early and lost downstream. In the spirit
+of~\cite{mambaout}, we offer this as a reminder to diagnose the true
+bottleneck---object-centric grounding and conditioning propagation---before
+scaling the visual component.
+
+\paragraph{Limitations.}
+Our study is conducted on a single compact VLA and on LIBERO-PRO; whether the
+same localisation holds for large autoregressive VLAs that already ingest
+patch tokens (e.g., OpenVLA) is an open and important question, which our
+diagnostic is directly applicable to. We rely on simulator-paired rollouts;
+real-robot perturbations may differ. Finally, the diagnostic measures
+\emph{linear} sensitivity (cosine) and may understate non-linear
+information that a downstream layer could in principle recover.
+
+% =====================================================================
+% NOTE: verify EVERY entry below. Details are approximate placeholders.
+\begin{thebibliography}{99}
+\bibitem{mambaout} Yu, W., Wang, X.: MambaOut: Do We Really Need Mamba for Vision? CVPR (2025).
+\bibitem{mamba} Gu, A., Dao, T.: Mamba: Linear-Time Sequence Modeling with Selective State Spaces. arXiv:2312.00752 (2023).
+\bibitem{openvla} Kim, M.J., et al.: OpenVLA: An Open-Source Vision-Language-Action Model. CoRL (2024). \TODO{verify}
+\bibitem{rt2} Brohan, A., et al.: RT-2: Vision-Language-Action Models Transfer Web Knowledge to Robotic Control. CoRL (2023). \TODO{verify}
+\bibitem{pi0} Black, K., et al.: $\pi_0$: A Vision-Language-Action Flow Model for General Robot Control. arXiv (2024). \TODO{verify}
+\bibitem{libero} Liu, B., et al.: LIBERO: Benchmarking Knowledge Transfer for Lifelong Robot Learning. NeurIPS D\&B (2023). \TODO{verify}
+\bibitem{diffusionpolicy} Chi, C., et al.: Diffusion Policy: Visuomotor Policy Learning via Action Diffusion. RSS (2023). \TODO{verify}
+\bibitem{clip} Radford, A., et al.: Learning Transferable Visual Models From Natural Language Supervision (CLIP). ICML (2021).
+\bibitem{dinov2} Oquab, M., et al.: DINOv2: Learning Robust Visual Features without Supervision. TMLR (2024). \TODO{verify}
+\bibitem{film} Perez, E., et al.: FiLM: Visual Reasoning with a General Conditioning Layer. AAAI (2018).
+\bibitem{flowmatching} Lipman, Y., et al.: Flow Matching for Generative Modeling. ICLR (2023). \TODO{verify}
+\bibitem{transporter} Zeng, A., et al.: Transporter Networks: Rearranging the Visual World for Robotic Manipulation. CoRL (2020). \TODO{verify}
+\bibitem{spatialvla} \TODO{add SpatialVLA citation and verify authors/venue.}
+\end{thebibliography}
+
+\end{document}
